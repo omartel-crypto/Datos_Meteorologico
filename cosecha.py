@@ -124,7 +124,7 @@ VARIABLES = [
     ("T_Prom", "Temperatura promedio",       "°C",   "mean", "#FFFFFF", 1),
     ("T_Max",  "Temperatura máxima",         "°C",   "max",  "#FFF5F5", 1),
     ("T_Min",  "Temperatura mínima",         "°C",   "min",  "#F3F6FD", 1),
-    ("THSW",   "Sensación térmica (THSW)",   "°C",   "mean", "#FFF8EE", 1),
+    ("THSW",   "Sensación térmica máxima (THSW)", "°C", "max", "#FFF8EE", 1),
     ("Hum",    "Humedad relativa",           "%",    "mean", "#F0F9FF", 0),
     ("Rad",    "Radiación solar promedio",   "W/m²", "mean", "#FFFBEA", 0),
 ]
@@ -308,24 +308,48 @@ def _ubicar_etiquetas(puntos, x0, x1, y_lo, y_hi, alto_plot):
     return puntos
 
 
+def _rango(vals, aire_abajo=0.08, aire_arriba=0.15):
+    lo = math.floor(min(vals) - 0.5)
+    hi = math.ceil(max(vals) + 0.5)
+    return lo - (hi - lo) * aire_abajo, hi + (hi - lo) * aire_arriba
+
+
+def _anotar(fig, puntos, x0, x1, y_lo, y_hi, alto_px, yref="y"):
+    for p in _ubicar_etiquetas(puntos, x0, x1, y_lo, y_hi, alto_px):
+        if p["ay"] is None:
+            continue
+        lejos = abs(p["ay"]) > 20
+        fig.add_annotation(
+            x=p["x"], y=p["v"], xref="x", yref=yref, text=f"<b>{p['txt']}</b>", showarrow=True,
+            ax=0, ay=p["ay"], arrowhead=0, arrowwidth=1, standoff=5,
+            arrowcolor=p["color"] if lejos else "rgba(0,0,0,0)",
+            font=dict(color=p["color"] if p["pulpa"] else "white", size=10),
+            bgcolor="white" if p["pulpa"] else p["color"],
+            bordercolor=p["color"] if p["pulpa"] else "white", borderwidth=1, borderpad=2)
+
+
 def _grafico_pbi(tabla, clave, titulo, unidad, fondo, dec, colores, ejes,
                  pulpa=None, lineas=True, sufijo=""):
-    """tabla: columnas Anio, X (numérico), clave, Etiq. ejes: tickvals/ticktext/meses/titulo_x."""
+    """tabla: columnas Anio, X (numérico), clave, Etiq. ejes: tickvals/ticktext/meses/titulo_x.
+    Si viene 'pulpa', se dibuja en una FRANJA PROPIA debajo (mismos días), sin tapar la temperatura."""
     datos = tabla.dropna(subset=[clave])
     if datos.empty:
         return None
-    vals = list(datos[clave])
-    if pulpa is not None and not pulpa.empty:
-        vals += list(pulpa["V"])
-    lo = math.floor(min(vals) - 0.5)
-    hi = math.ceil(max(vals) + 0.5)
-    lo_plot = lo - (hi - lo) * 0.08
-    hi_plot = hi + (hi - lo) * 0.15
-    alto_plot = ALTO_GRAF - MARGEN["t"] - MARGEN["b"]
+    con_pulpa = pulpa is not None and not pulpa.empty
+    alto_total = ALTO_GRAF + (190 if con_pulpa else 0)
+    alto_plot = alto_total - MARGEN["t"] - MARGEN["b"]
+    # Reparto vertical: panel principal arriba, franja de pulpa abajo
+    dom_main = (0.33, 1.0) if con_pulpa else (0.0, 1.0)
+    dom_pulpa = (0.0, 0.25)
+    alto_main = alto_plot * (dom_main[1] - dom_main[0])
+    alto_pulpa = alto_plot * (dom_pulpa[1] - dom_pulpa[0])
     x0 = min(ejes["tickvals"]) - 0.6
     x1 = max(ejes["tickvals"]) + 0.6
 
     fig = go.Figure()
+
+    # ── Panel principal (temperatura / variable) ──
+    lo_plot, hi_plot = _rango(list(datos[clave]))
     puntos = []
     for a in sorted(datos["Anio"].unique()):
         d = datos[datos["Anio"] == a].sort_values("X")
@@ -337,36 +361,42 @@ def _grafico_pbi(tabla, clave, titulo, unidad, fondo, dec, colores, ejes,
             customdata=d["Etiq"],
             hovertemplate=f"<b>{a}</b> · %{{customdata}}<br>{titulo}: <b>%{{y:.{dec}f}} {unidad}</b><extra></extra>"))
         for x, v in zip(d["X"], d[clave]):
-            puntos.append(dict(x=x, v=v, txt=f"{v:.{dec}f}", color=c, prioridad=1, abajo=False, pulpa=False))
+            puntos.append(dict(x=x, v=v, txt=f"{v:.{dec}f}", color=c, prioridad=0, abajo=False, pulpa=False))
+    _anotar(fig, puntos, x0, x1, lo_plot, hi_plot, alto_main, yref="y")
 
-    if pulpa is not None and not pulpa.empty:
+    # Fondo de color del panel principal
+    fig.add_shape(type="rect", xref="paper", yref="paper", x0=0, x1=1, y0=dom_main[0], y1=dom_main[1],
+                  fillcolor=fondo, line=dict(width=0), layer="below")
+    fig.add_annotation(xref="paper", yref="paper", x=0.005, y=dom_main[1] - 0.005, xanchor="left", yanchor="top",
+                       text=f"<b>{titulo.upper()} ({unidad})</b>  <span style='color:#7a8294'>{ejes.get('sub', '')}</span>",
+                       showarrow=False, font=dict(size=13, color="#1b2232"))
+
+    # ── Franja de T° pulpa (abajo) ──
+    if con_pulpa:
+        lo_p, hi_p = _rango(list(pulpa["V"]), 0.15, 0.45)
+        puntos_p = []
         for a in sorted(pulpa["Anio"].unique()):
-            p = pulpa[pulpa["Anio"] == a]
+            p = pulpa[pulpa["Anio"] == a].sort_values("X")
             c = colores.get(a, "#667085")
             fig.add_trace(go.Scatter(
-                x=p["X"], y=p["V"], name=f"🍇 Pulpa {a}", mode="markers",
-                marker=dict(symbol="diamond", size=12, color=c, line=dict(color="white", width=1.5)),
+                x=p["X"], y=p["V"], name=f"🍇 Pulpa {a}", mode="lines+markers", yaxis="y2",
+                line=dict(color=c, width=1.5, dash="dot"),
+                marker=dict(symbol="diamond", size=11, color=c, line=dict(color="white", width=1.5)),
                 customdata=p["Etiq"],
                 hovertemplate=f"<b>🍇 Pulpa {a}</b> · %{{customdata}}<br>T° pulpa: <b>%{{y:.1f}} °C</b><extra></extra>"))
             for x, v in zip(p["X"], p["V"]):
-                puntos.append(dict(x=x, v=v, txt=f"🍇{v:.1f}", color=c, prioridad=0, abajo=True, pulpa=True))
+                puntos_p.append(dict(x=x, v=v, txt=f"{v:.1f}", color=c, prioridad=0, abajo=False, pulpa=True))
+        _anotar(fig, puntos_p, x0, x1, lo_p, hi_p, alto_pulpa, yref="y2")
+        fig.add_shape(type="rect", xref="paper", yref="paper", x0=0, x1=1, y0=dom_pulpa[0], y1=dom_pulpa[1],
+                      fillcolor="#F7F3FC", line=dict(width=0), layer="below")
+        fig.add_annotation(xref="paper", yref="paper", x=0.005, y=dom_pulpa[1] - 0.005, xanchor="left",
+                           yanchor="top", text="<b>🍇 T° PULPA DE COSECHA (°C)</b>", showarrow=False,
+                           font=dict(size=12, color="#5b3c88"))
+        fig.update_layout(yaxis2=dict(domain=list(dom_pulpa), range=[lo_p, hi_p], anchor="x",
+                                      gridcolor="#e9e2f3", zeroline=False, showline=False,
+                                      tickfont=dict(size=10, color="#7a8294"),
+                                      title_text="°C", title_font=dict(size=11, color="#7a8294")))
 
-    for p in _ubicar_etiquetas(puntos, x0, x1, lo_plot, hi_plot, alto_plot):
-        if p["ay"] is None:
-            continue
-        lejos = abs(p["ay"]) > 20
-        fig.add_annotation(
-            x=p["x"], y=p["v"], text=f"<b>{p['txt']}</b>", showarrow=True, ax=0, ay=p["ay"],
-            arrowhead=0, arrowwidth=1, standoff=5,
-            arrowcolor=p["color"] if lejos else "rgba(0,0,0,0)",
-            font=dict(color=p["color"] if p["pulpa"] else "white", size=10),
-            bgcolor="white" if p["pulpa"] else p["color"],
-            bordercolor=p["color"] if p["pulpa"] else "white", borderwidth=1, borderpad=2)
-
-    # Título dentro del panel
-    fig.add_annotation(xref="paper", yref="paper", x=0.005, y=0.995, xanchor="left", yanchor="top",
-                       text=f"<b>{titulo.upper()} ({unidad})</b>  <span style='color:#7a8294'>{ejes.get('sub', '')}</span>",
-                       showarrow=False, font=dict(size=13, color="#1b2232"))
     # Línea punteada donde cambia el mes + nombre del mes arriba
     for nombre, x_centro, x_corte in ejes.get("meses", []):
         fig.add_annotation(x=x_centro, xref="x", y=1.0, yref="paper", yanchor="bottom", showarrow=False,
@@ -376,19 +406,20 @@ def _grafico_pbi(tabla, clave, titulo, unidad, fondo, dec, colores, ejes,
                           yref="paper", line=dict(color="#b9c0cf", width=1, dash="dash"))
 
     fig.update_layout(
-        height=ALTO_GRAF, margin=MARGEN, plot_bgcolor=fondo, paper_bgcolor="white", showlegend=True,
-        font=dict(family="Segoe UI, Arial, sans-serif"), hovermode="closest",
+        height=alto_total, margin=MARGEN, plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="white",
+        showlegend=True, font=dict(family="Segoe UI, Arial, sans-serif"), hovermode="closest",
         hoverlabel=dict(bgcolor="#1a1a1a", font_size=13, font_color="white"),
-        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="right", x=1,
-                    font=dict(size=13, color="#1b2232")),
+        legend=dict(orientation="h", yanchor="bottom", y=1.06 if not con_pulpa else 1.04, xanchor="right",
+                    x=1, font=dict(size=13, color="#1b2232")),
     )
     fig.update_xaxes(tickmode="array", tickvals=ejes["tickvals"], ticktext=ejes["ticktext"],
                      tickangle=0, range=[x0, x1], showgrid=False, showline=False, zeroline=False,
                      tickfont=dict(size=11, color="#1b2232"),
                      title_text=ejes.get("titulo_x", ""), title_font=dict(size=12, color="#7a8294"))
-    fig.update_yaxes(range=[lo_plot, hi_plot], gridcolor="#e6e9f0", zeroline=False, showline=False,
-                     title_text=unidad, title_font=dict(size=13, color="#7a8294"),
-                     tickfont=dict(size=11, color="#7a8294"))
+    fig.update_layout(yaxis=dict(domain=list(dom_main), range=[lo_plot, hi_plot], gridcolor="#e6e9f0",
+                                 zeroline=False, showline=False, title_text=unidad,
+                                 title_font=dict(size=13, color="#7a8294"),
+                                 tickfont=dict(size=11, color="#7a8294")))
     return fig
 
 
@@ -582,7 +613,7 @@ def render_cosecha(fundo_sel: str, conf: dict):
     claves = [v[0] for v in VARIABLES]
     if modo == MODO_HORA:
         df_clima["X"] = df_clima["dt"].dt.hour
-        agg = {"T_Prom": "mean", "T_Max": "max", "T_Min": "min", "THSW": "mean", "Hum": "mean", "Rad": "mean"}
+        agg = {"T_Prom": "mean", "T_Max": "max", "T_Min": "min", "THSW": "max", "Hum": "mean", "Rad": "mean"}
         tabla = df_clima.groupby(["Anio", "X"]).agg(agg).reset_index()
         tabla["Etiq"] = tabla["X"].apply(lambda h: f"{int(h):02d}:00")
         etiqueta = f"{f_ini.day} de {MESES[f_ini.month]}"
