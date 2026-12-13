@@ -701,17 +701,23 @@ def render_cosecha(fundo_sel: str, conf: dict):
     if df_p.empty:
         st.info("No hubo mediciones de cosecha (Pedregal) en estas fechas para ninguno de los años.")
     else:
-        g = df_p.groupby(["Anio", "X"]).agg(T_Pulpa=("T_Pulpa", "mean"), T_Ambiente=("T_Ambiente", "mean"),
-                                             n=("T_Pulpa", "count")).reset_index()
-        g["Etiq"] = g["n"].apply(lambda n: f"promedio {nombre_periodo} ({n} muestras)")
-        cols = st.columns(2)
-        for col, (nombre, col_v, fondo, suf) in zip(cols, (
-                ("T° pulpa promedio", "T_Pulpa", "#F7F3FC", " · pulpa"),
-                ("T° ambiente promedio (Pedregal)", "T_Ambiente", "#FFFFFF", " · ambiente"))):
-            t = g[["Anio", "X", col_v, "Etiq"]].rename(columns={col_v: "V"})
-            fig = _grafico_pbi(t, "V", nombre, "°C", fondo, 1, colores, ejes, sufijo=suf)
-            if fig is not None:
-                col.plotly_chart(fig, use_container_width=True)
+        g = df_p.groupby(["Anio", "X"]).agg(
+            T_Pulpa=("T_Pulpa", "mean"), T_Ambiente=("T_Ambiente", "mean"),
+            T_Pulpa_Max=("T_Pulpa", "max"), T_Ambiente_Max=("T_Ambiente", "max"),
+            n=("T_Pulpa", "count")).reset_index()
+        # Fila 1: promedios · Fila 2: máximos
+        for tipo, graficos in (
+                ("promedio", (("T° pulpa promedio", "T_Pulpa", "#F7F3FC", " · pulpa"),
+                              ("T° ambiente promedio (Pedregal)", "T_Ambiente", "#FFFFFF", " · ambiente"))),
+                ("máxima", (("T° pulpa máxima", "T_Pulpa_Max", "#FFF5F5", " · pulpa máx"),
+                            ("T° ambiente máxima (Pedregal)", "T_Ambiente_Max", "#FFF5F5", " · ambiente máx")))):
+            g["Etiq"] = g["n"].apply(lambda n: f"{tipo} {nombre_periodo} ({n} muestras)")
+            cols = st.columns(2)
+            for col, (nombre, col_v, fondo, suf) in zip(cols, graficos):
+                t = g[["Anio", "X", col_v, "Etiq"]].rename(columns={col_v: "V"})
+                fig = _grafico_pbi(t, "V", nombre, "°C", fondo, 1, colores, ejes, sufijo=suf)
+                if fig is not None:
+                    col.plotly_chart(fig, use_container_width=True)
 
     # ── DATOS ───────────────────────────────────────────────────────────────
     with st.expander(f"📋 Ver datos de Pedregal ({fundo_sel})", expanded=False):
